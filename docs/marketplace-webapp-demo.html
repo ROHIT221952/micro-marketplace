@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Micro Marketplace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&display=swap" rel="stylesheet" />
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #0a0a0f; --bg-card: #111118; --bg-elevated: #1a1a24;
+  --border: #2a2a3a; --accent: #7c6dfa; --accent-light: #a89dff;
+  --accent-glow: rgba(124,109,250,0.15); --text-primary: #f0eeff;
+  --text-secondary: #9a96b8; --text-muted: #5a5875;
+  --success: #4ade80; --error: #f87171; --radius: 12px;
+}
+html { scroll-behavior: smooth; }
+body { font-family: 'DM Sans', sans-serif; background: var(--bg); color: var(--text-primary); min-height: 100vh; -webkit-font-smoothing: antialiased; }
+h1,h2,h3,h4 { font-family: 'Syne', sans-serif; }
+a { color: inherit; text-decoration: none; }
+img { max-width: 100%; display: block; }
+button { cursor: pointer; font-family: inherit; border: none; outline: none; }
+input { font-family: inherit; outline: none; }
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+@keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes heartBeat { 0%{transform:scale(1)} 25%{transform:scale(1.35)} 50%{transform:scale(1)} 75%{transform:scale(1.15)} 100%{transform:scale(1)} }
+@keyframes shimmer { 0%{background-position:-600px 0} 100%{background-position:600px 0} }
+@keyframes slideDown { from{opacity:0;transform:translateY(-10px)} to{opacity:1;transform:translateY(0)} }
+
+.animate-in { animation: fadeInUp 0.5s ease forwards; opacity: 0; }
+.card-link { display: block; text-decoration: none; color: inherit; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useCallback, useRef, createContext, useContext } = React;
+
+// ─── CONFIG ───
+const API = 'http://localhost:5001';
+
+// ─── API HELPERS ───
+const req = async (method, path, body, token) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch(`${API}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  return res.json();
+};
+
+// ─── AUTH CONTEXT ───
+const AuthCtx = createContext(null);
+function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [token, setToken] = useState(() => localStorage.getItem('mm_token'));
+  const [favorites, setFavorites] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (token) {
+      req('GET', '/auth/me', null, token)
+        .then(d => { if (d.success) { setUser(d.user); setFavorites((d.user.favorites||[]).map(f=>f._id||f)); } else logout(); })
+        .catch(() => logout())
+        .finally(() => setLoading(false));
+    } else setLoading(false);
+  }, [token]);
+
+  const loginUser = (data) => { localStorage.setItem('mm_token', data.token); setToken(data.token); setUser(data.user); };
+  const logout = () => { localStorage.removeItem('mm_token'); setToken(null); setUser(null); setFavorites([]); };
+  const toggleFav = (id) => setFavorites(p => p.includes(id) ? p.filter(x=>x!==id) : [...p,id]);
+
+  return <AuthCtx.Provider value={{ user, token, loading, favorites, loginUser, logout, toggleFav }}>
+    {children}
+  </AuthCtx.Provider>;
+}
+const useAuth = () => useContext(AuthCtx);
+
+// ─── ROUTER (tiny hash-based) ───
+const RouterCtx = createContext(null);
+function Router({ children }) {
+  const [path, setPath] = useState(() => window.location.hash.slice(1) || '/');
+  useEffect(() => {
+    const handler = () => setPath(window.location.hash.slice(1) || '/');
+    window.addEventListener('hashchange', handler);
+    return () => window.removeEventListener('hashchange', handler);
+  }, []);
+  const navigate = (to) => { window.location.hash = to; };
+  return <RouterCtx.Provider value={{ path, navigate }}>{children}</RouterCtx.Provider>;
+}
+const useRouter = () => useContext(RouterCtx);
+
+// ─── COMPONENTS ───
+
+function Spinner() {
+  return <div style={{ width:40,height:40,borderRadius:'50%',border:'3px solid var(--border)',borderTopColor:'var(--accent)',animation:'spin 0.8s linear infinite' }} />;
+}
+
+function Navbar() {
+  const { user, logout } = useAuth();
+  const { navigate, path } = useRouter();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const isActive = (p) => path === p || (p==='/' && path==='');
+
+  return (
+    <nav style={{ position:'sticky',top:0,zIndex:100,background:'rgba(10,10,15,0.88)',backdropFilter:'blur(20px)',borderBottom:'1px solid var(--border)' }}>
+      <div style={{ maxWidth:1200,margin:'0 auto',padding:'0 24px',display:'flex',alignItems:'center',justifyContent:'space-between',height:64 }}>
+        <div onClick={()=>navigate('/')} style={{ cursor:'pointer',fontFamily:'Syne',fontWeight:800,fontSize:22,background:'linear-gradient(135deg,#7c6dfa,#a89dff)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent' }}>
+          ◈ Marketplace
+        </div>
+        <div style={{ display:'flex',alignItems:'center',gap:8 }}>
+          {[['/', '🛍️ Browse'], ...(user ? [['/favorites', '❤️ Saved']] : [])].map(([p, label]) => (
+            <button key={p} onClick={()=>navigate(p)} style={{ padding:'8px 14px',borderRadius:8,fontSize:13,fontWeight:500,color:isActive(p)?'var(--accent-light)':'var(--text-secondary)',background:isActive(p)?'var(--accent-glow)':'transparent',border:'none',transition:'all 0.2s' }}>
+              {label}
+            </button>
+          ))}
+          {user ? (
+            <div style={{ position:'relative' }}>
+              <button onClick={()=>setMenuOpen(!menuOpen)} style={{ display:'flex',alignItems:'center',gap:8,padding:'6px 12px',borderRadius:8,background:'var(--bg-elevated)',border:'1px solid var(--border)',color:'var(--text-secondary)',fontSize:13,fontWeight:500 }}>
+                <div style={{ width:24,height:24,borderRadius:'50%',background:'linear-gradient(135deg,var(--accent),#6c5ce7)',display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',fontSize:11,fontWeight:700 }}>
+                  {user.name[0]}
+                </div>
+                {user.name.split(' ')[0]} ▾
+              </button>
+              {menuOpen && (
+                <div style={{ position:'absolute',right:0,top:'calc(100% + 8px)',background:'var(--bg-elevated)',border:'1px solid var(--border)',borderRadius:12,padding:8,minWidth:160,animation:'slideDown 0.2s ease',zIndex:200 }}>
+                  <div style={{ padding:'8px 12px',fontSize:12,color:'var(--text-muted)',borderBottom:'1px solid var(--border)',marginBottom:4 }}>{user.email}</div>
+                  <button onClick={()=>{setMenuOpen(false);logout();navigate('/login');}} style={{ width:'100%',textAlign:'left',padding:'8px 12px',borderRadius:8,background:'transparent',color:'var(--error)',fontSize:13,fontWeight:500,border:'none',cursor:'pointer' }}>
+                    Sign Out
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <button onClick={()=>navigate('/login')} style={{ padding:'8px 14px',borderRadius:8,fontSize:13,fontWeight:500,color:'var(--text-secondary)',background:'transparent',border:'none' }}>Login</button>
+              <button onClick={()=>navigate('/register')} style={{ padding:'8px 18px',borderRadius:8,fontSize:13,fontWeight:600,color:'#fff',background:'linear-gradient(135deg,var(--accent),#6c5ce7)',border:'none' }}>Sign Up</button>
+            </>
+          )}
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+function ProductCard({ product, index=0 }) {
+  const { user, favorites, toggleFav, token } = useAuth();
+  const { navigate } = useRouter();
+  const [hovered, setHovered] = useState(false);
+  const [heartAnim, setHeartAnim] = useState(false);
+  const isFav = favorites.includes(product._id);
+
+  const handleFav = async (e) => {
+    e.stopPropagation();
+    if (!user) { navigate('/login'); return; }
+    setHeartAnim(true); setTimeout(()=>setHeartAnim(false), 600);
+    try {
+      if (isFav) await req('DELETE', `/favorites/${product._id}`, null, token);
+      else await req('POST', `/favorites/${product._id}`, null, token);
+      toggleFav(product._id);
+    } catch {}
+  };
+
+  return (
+    <div
+      onClick={()=>navigate(`/product/${product._id}`)}
+      onMouseEnter={()=>setHovered(true)}
+      onMouseLeave={()=>setHovered(false)}
+      style={{
+        cursor:'pointer',
+        background:'var(--bg-card)',
+        border:`1px solid ${hovered?'rgba(124,109,250,0.3)':'var(--border)'}`,
+        borderRadius:20,
+        overflow:'hidden',
+        transition:'all 0.3s cubic-bezier(0.34,1.56,0.64,1)',
+        transform:hovered?'translateY(-6px)':'none',
+        boxShadow:hovered?'0 20px 60px rgba(0,0,0,0.5), 0 0 40px rgba(124,109,250,0.12)':'0 4px 20px rgba(0,0,0,0.3)',
+        animation:`fadeInUp 0.5s ${index*0.07}s ease forwards`,
+        opacity:0,
+      }}
+    >
+      <div style={{ position:'relative',aspectRatio:'4/3',background:'var(--bg-elevated)',overflow:'hidden' }}>
+        <img src={product.image} alt={product.title} style={{ width:'100%',height:'100%',objectFit:'cover',transition:'transform 0.5s ease',transform:hovered?'scale(1.08)':'scale(1)' }}
+          onError={e=>e.target.src='https://images.unsplash.com/photo-1560393464-5c69a73c5770?w=400'} />
+        <div style={{ position:'absolute',top:10,left:10,padding:'4px 10px',borderRadius:20,fontSize:10,fontWeight:700,letterSpacing:'0.5px',textTransform:'uppercase',background:'rgba(10,10,15,0.75)',color:'var(--accent-light)',backdropFilter:'blur(10px)',border:'1px solid rgba(124,109,250,0.3)' }}>
+          {product.category}
+        </div>
+        <button onClick={handleFav} style={{ position:'absolute',top:8,right:8,width:34,height:34,borderRadius:'50%',background:isFav?'rgba(248,113,113,0.2)':'rgba(10,10,15,0.65)',backdropFilter:'blur(8px)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:15,border:'none',cursor:'pointer',animation:heartAnim?'heartBeat 0.6s ease':'none',transition:'background 0.2s' }}>
+          {isFav?'❤️':'🤍'}
+        </button>
+      </div>
+      <div style={{ padding:'14px 16px' }}>
+        <div style={{ fontFamily:'Syne',fontWeight:700,fontSize:15,color:'var(--text-primary)',marginBottom:6,lineHeight:1.3,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden' }}>
+          {product.title}
+        </div>
+        <div style={{ fontSize:12,color:'var(--text-muted)',lineHeight:1.5,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden',marginBottom:12 }}>
+          {product.description}
+        </div>
+        <div style={{ display:'flex',alignItems:'center',justifyContent:'space-between' }}>
+          <div style={{ fontFamily:'Syne',fontWeight:800,fontSize:20,background:'linear-gradient(135deg,#7c6dfa,#a89dff)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent' }}>
+            ${product.price.toFixed(2)}
+          </div>
+          <div style={{ fontSize:12,color:hovered?'var(--accent-light)':'var(--text-muted)',transition:'color 0.2s',fontWeight:600 }}>
+            View →
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AuthForm({ mode }) {
+  const [form, setForm] = useState({ name:'', email:'', password:'' });
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [focused, setFocused] = useState(null);
+  const { loginUser } = useAuth();
+  const { navigate } = useRouter();
+
+  const handleSubmit = async (e) => {
+    e.preventDefault(); setError(''); setLoading(true);
+    try {
+      const data = await req('POST', mode==='login'?'/auth/login':'/auth/register', form);
+      if (data.success) { loginUser(data); navigate('/'); }
+      else setError(data.message || data.errors?.[0]?.msg || 'Failed');
+    } catch { setError('Server not reachable. Make sure the backend is running.'); }
+    finally { setLoading(false); }
+  };
+
+  const inputStyle = (f) => ({ width:'100%',padding:'12px 16px',background:'var(--bg-elevated)',border:`1px solid ${focused===f?'var(--accent)':'var(--border)'}`,borderRadius:10,color:'var(--text-primary)',fontSize:15,transition:'all 0.2s',boxShadow:focused===f?'0 0 0 3px var(--accent-glow)':'none' });
+
+  return (
+    <div style={{ minHeight:'calc(100vh - 64px)',display:'flex',alignItems:'center',justifyContent:'center',padding:24,background:'radial-gradient(ellipse at 50% 0%, rgba(124,109,250,0.08) 0%, transparent 60%)' }}>
+      <div style={{ width:'100%',maxWidth:420,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:24,padding:40,animation:'fadeInUp 0.5s ease forwards' }}>
+        <div style={{ fontFamily:'Syne',fontSize:32,fontWeight:800,marginBottom:8,background:'linear-gradient(135deg,#f0eeff,#a89dff)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent' }}>
+          {mode==='login'?'Welcome back':'Create account'}
+        </div>
+        <div style={{ color:'var(--text-secondary)',fontSize:14,marginBottom:32 }}>
+          {mode==='login'?'Sign in to continue':'Join Micro Marketplace'}
+        </div>
+        {error && <div style={{ background:'rgba(248,113,113,0.1)',border:'1px solid rgba(248,113,113,0.3)',borderRadius:10,padding:'12px 16px',color:'var(--error)',fontSize:13,marginBottom:20 }}>{error}</div>}
+        <form onSubmit={handleSubmit}>
+          {mode==='register' && (
+            <div style={{ marginBottom:18 }}>
+              <label style={{ display:'block',fontSize:12,fontWeight:600,color:'var(--text-secondary)',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.5px' }}>Full Name</label>
+              <input style={inputStyle('name')} value={form.name} onChange={e=>setForm({...form,name:e.target.value})} onFocus={()=>setFocused('name')} onBlur={()=>setFocused(null)} placeholder="Alice Johnson" required />
+            </div>
+          )}
+          <div style={{ marginBottom:18 }}>
+            <label style={{ display:'block',fontSize:12,fontWeight:600,color:'var(--text-secondary)',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.5px' }}>Email</label>
+            <input type="email" style={inputStyle('email')} value={form.email} onChange={e=>setForm({...form,email:e.target.value})} onFocus={()=>setFocused('email')} onBlur={()=>setFocused(null)} placeholder="alice@example.com" required />
+          </div>
+          <div style={{ marginBottom:24 }}>
+            <label style={{ display:'block',fontSize:12,fontWeight:600,color:'var(--text-secondary)',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.5px' }}>Password</label>
+            <input type="password" style={inputStyle('password')} value={form.password} onChange={e=>setForm({...form,password:e.target.value})} onFocus={()=>setFocused('password')} onBlur={()=>setFocused(null)} placeholder="••••••••" required />
+          </div>
+          <button type="submit" disabled={loading} style={{ width:'100%',padding:14,borderRadius:12,background:'linear-gradient(135deg,var(--accent),#6c5ce7)',color:'#fff',fontWeight:700,fontSize:15,fontFamily:'Syne',border:'none',cursor:loading?'not-allowed':'pointer',opacity:loading?0.7:1,transition:'all 0.2s' }}>
+            {loading ? '...' : mode==='login' ? 'Sign In →' : 'Create Account →'}
+          </button>
+        </form>
+        <div style={{ textAlign:'center',marginTop:24,color:'var(--text-muted)',fontSize:14 }}>
+          {mode==='login' ? <>Don't have an account? <span onClick={()=>navigate('/register')} style={{ color:'var(--accent-light)',fontWeight:600,cursor:'pointer' }}>Sign up</span></>
+            : <>Already have an account? <span onClick={()=>navigate('/login')} style={{ color:'var(--accent-light)',fontWeight:600,cursor:'pointer' }}>Sign in</span></>}
+        </div>
+        {mode==='login' && (
+          <div style={{ textAlign:'center',marginTop:12,fontSize:12,color:'var(--text-muted)',background:'var(--bg-elevated)',padding:'8px 12px',borderRadius:8,border:'1px solid var(--border)' }}>
+            🔑 Test: alice@example.com / password123
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProductsPage() {
+  const [products, setProducts] = useState([]);
+  const [pagination, setPagination] = useState({});
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const timerRef = useRef(null);
+
+  const fetchProducts = useCallback(async (pg, q) => {
+    setLoading(true);
+    try {
+      const d = await req('GET', `/products?page=${pg}&limit=9&search=${encodeURIComponent(q)}`);
+      if (d.success) { setProducts(d.data); setPagination(d.pagination); }
+    } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { fetchProducts(page, search); }, [page]);
+
+  const handleSearch = (v) => {
+    setSearch(v); setPage(1);
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => fetchProducts(1, v), 350);
+  };
+
+  const pages = Array.from({ length: pagination.pages||1 }, (_,i)=>i+1);
+
+  return (
+    <div style={{ maxWidth:1200,margin:'0 auto',padding:'40px 24px' }}>
+      {/* Hero */}
+      <div style={{ textAlign:'center',marginBottom:48,animation:'fadeInUp 0.6s ease forwards' }}>
+        <h1 style={{ fontFamily:'Syne',fontSize:'clamp(36px,5vw,64px)',fontWeight:800,lineHeight:1.1,marginBottom:16,background:'linear-gradient(135deg,#f0eeff 0%,#a89dff 50%,#7c6dfa 100%)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent' }}>
+          Discover Amazing<br/>Products
+        </h1>
+        <p style={{ color:'var(--text-secondary)',fontSize:17,maxWidth:460,margin:'0 auto 36px' }}>Curated marketplace for the finest goods, handpicked just for you.</p>
+        <div style={{ position:'relative',maxWidth:540,margin:'0 auto' }}>
+          <span style={{ position:'absolute',left:18,top:'50%',transform:'translateY(-50%)',fontSize:16,pointerEvents:'none' }}>🔍</span>
+          <input value={search} onChange={e=>handleSearch(e.target.value)} onFocus={()=>setSearchFocused(true)} onBlur={()=>setSearchFocused(false)}
+            placeholder="Search products..."
+            style={{ width:'100%',padding:'14px 20px 14px 48px',background:'var(--bg-card)',border:`1px solid ${searchFocused?'var(--accent)':'var(--border)'}`,borderRadius:50,color:'var(--text-primary)',fontSize:15,boxShadow:searchFocused?'0 0 0 3px var(--accent-glow)':'none',transition:'all 0.2s' }}
+          />
+          {search && <button onClick={()=>handleSearch('')} style={{ position:'absolute',right:16,top:'50%',transform:'translateY(-50%)',background:'none',border:'none',color:'var(--text-muted)',fontSize:18,cursor:'pointer' }}>×</button>}
+        </div>
+      </div>
+
+      {pagination.total > 0 && (
+        <div style={{ textAlign:'center',color:'var(--text-muted)',fontSize:13,marginBottom:24 }}>
+          Showing {products.length} of {pagination.total} products{search && ` for "${search}"`}
+        </div>
+      )}
+
+      {loading ? (
+        <div style={{ display:'flex',justifyContent:'center',padding:'80px 0' }}><Spinner /></div>
+      ) : products.length === 0 ? (
+        <div style={{ textAlign:'center',padding:'80px 20px',color:'var(--text-muted)',animation:'fadeIn 0.4s ease' }}>
+          <div style={{ fontSize:48,marginBottom:16 }}>🔍</div>
+          <div style={{ fontFamily:'Syne',fontSize:22,marginBottom:8,color:'var(--text-secondary)' }}>No products found</div>
+          <div style={{ fontSize:14 }}>Try a different search term</div>
+        </div>
+      ) : (
+        <div style={{ display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(270px,1fr))',gap:24,marginBottom:40 }}>
+          {products.map((p,i) => <ProductCard key={p._id} product={p} index={i} />)}
+        </div>
+      )}
+
+      {pagination.pages > 1 && (
+        <div style={{ display:'flex',justifyContent:'center',alignItems:'center',gap:8 }}>
+          <button onClick={()=>setPage(p=>p-1)} disabled={!pagination.hasPrev} style={{ width:40,height:40,borderRadius:10,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text-secondary)',cursor:'pointer',opacity:pagination.hasPrev?1:0.4,fontFamily:'inherit' }}>←</button>
+          {pages.map(p=>(
+            <button key={p} onClick={()=>setPage(p)} style={{ width:40,height:40,borderRadius:10,border:'1px solid var(--border)',background:p===page?'var(--accent)':'var(--bg-card)',color:p===page?'#fff':'var(--text-secondary)',cursor:'pointer',fontWeight:600,fontFamily:'inherit',borderColor:p===page?'var(--accent)':'var(--border)' }}>{p}</button>
+          ))}
+          <button onClick={()=>setPage(p=>p+1)} disabled={!pagination.hasNext} style={{ width:40,height:40,borderRadius:10,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text-secondary)',cursor:'pointer',opacity:pagination.hasNext?1:0.4,fontFamily:'inherit' }}>→</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProductDetailPage({ id }) {
+  const [product, setProduct] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [favLoading, setFavLoading] = useState(false);
+  const [heartAnim, setHeartAnim] = useState(false);
+  const { user, favorites, toggleFav, token } = useAuth();
+  const { navigate } = useRouter();
+  const isFav = favorites.includes(id);
+
+  useEffect(() => {
+    req('GET', `/products/${id}`).then(d=>{ if(d.success) setProduct(d.data); }).finally(()=>setLoading(false));
+  }, [id]);
+
+  const handleFav = async () => {
+    if (!user) { navigate('/login'); return; }
+    if (favLoading) return;
+    setFavLoading(true); setHeartAnim(true); setTimeout(()=>setHeartAnim(false), 600);
+    try {
+      if (isFav) await req('DELETE', `/favorites/${id}`, null, token);
+      else await req('POST', `/favorites/${id}`, null, token);
+      toggleFav(id);
+    } finally { setFavLoading(false); }
+  };
+
+  if (loading) return <div style={{ display:'flex',justifyContent:'center',alignItems:'center',minHeight:'60vh' }}><Spinner /></div>;
+  if (!product) return (
+    <div style={{ textAlign:'center',padding:'80px 24px',color:'var(--text-muted)' }}>
+      <div style={{ fontSize:48,marginBottom:16 }}>😕</div>
+      <div style={{ fontFamily:'Syne',fontSize:24,marginBottom:16 }}>Product not found</div>
+      <button onClick={()=>navigate('/')} style={{ color:'var(--accent-light)',background:'none',border:'none',cursor:'pointer',fontSize:16 }}>← Back to marketplace</button>
+    </div>
+  );
+
+  return (
+    <div style={{ maxWidth:1100,margin:'0 auto',padding:'40px 24px',animation:'fadeInUp 0.5s ease forwards' }}>
+      <button onClick={()=>navigate('/')} style={{ display:'flex',alignItems:'center',gap:8,color:'var(--text-secondary)',background:'none',border:'none',cursor:'pointer',marginBottom:32,fontSize:14 }}>
+        ← Back to products
+      </button>
+      <div style={{ display:'grid',gridTemplateColumns:'1fr 1fr',gap:48,alignItems:'start' }}>
+        <div style={{ position:'relative',borderRadius:24,overflow:'hidden',background:'var(--bg-card)',border:'1px solid var(--border)',aspectRatio:'4/3' }}>
+          <img src={product.image} alt={product.title} style={{ width:'100%',height:'100%',objectFit:'cover' }} onError={e=>e.target.src='https://images.unsplash.com/photo-1560393464-5c69a73c5770?w=500'} />
+          <div style={{ position:'absolute',inset:0,background:'linear-gradient(to top, rgba(10,10,15,0.3) 0%, transparent 50%)' }} />
+          <div style={{ position:'absolute',top:16,left:16,padding:'6px 14px',borderRadius:20,fontSize:11,fontWeight:700,background:'rgba(10,10,15,0.75)',color:'var(--accent-light)',backdropFilter:'blur(10px)',border:'1px solid rgba(124,109,250,0.3)',textTransform:'uppercase',letterSpacing:'0.5px' }}>
+            {product.category}
+          </div>
+        </div>
+        <div>
+          <h1 style={{ fontFamily:'Syne',fontSize:'clamp(24px,3vw,36px)',fontWeight:800,lineHeight:1.2,marginBottom:16 }}>{product.title}</h1>
+          <div style={{ fontSize:48,fontWeight:800,fontFamily:'Syne',background:'linear-gradient(135deg,#7c6dfa,#a89dff)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',marginBottom:24 }}>
+            ${product.price.toFixed(2)}
+          </div>
+          <p style={{ color:'var(--text-secondary)',lineHeight:1.7,fontSize:15,marginBottom:32 }}>{product.description}</p>
+          <button onClick={handleFav} style={{ width:'100%',padding:'16px 24px',borderRadius:14,fontSize:16,fontWeight:700,fontFamily:'Syne',cursor:'pointer',transition:'all 0.3s ease',animation:heartAnim?'heartBeat 0.6s ease':'none',background:isFav?'linear-gradient(135deg,#f87171,#ef4444)':'linear-gradient(135deg,var(--accent),#6c5ce7)',color:'#fff',border:'none',opacity:favLoading?0.7:1 }}>
+            {isFav ? '❤️ Saved to Favorites' : '🤍 Add to Favorites'}
+          </button>
+          <div style={{ marginTop:24,padding:18,background:'var(--bg-elevated)',borderRadius:14,border:'1px solid var(--border)' }}>
+            <div style={{ fontSize:11,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',marginBottom:12,fontWeight:700 }}>Product Details</div>
+            {[['Category',product.category],['Listed', new Date(product.createdAt).toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric'})]].map(([l,v])=>(
+              <div key={l} style={{ display:'flex',justifyContent:'space-between',fontSize:13,marginBottom:8 }}>
+                <span style={{ color:'var(--text-muted)' }}>{l}</span>
+                <span style={{ color:'var(--text-secondary)',fontWeight:500 }}>{v}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FavoritesPage() {
+  const [favorites, setFavorites] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const { token } = useAuth();
+  const { navigate } = useRouter();
+
+  useEffect(() => {
+    req('GET', '/favorites', null, token).then(d=>{ if(d.success) setFavorites(d.data); }).finally(()=>setLoading(false));
+  }, []);
+
+  return (
+    <div style={{ maxWidth:1200,margin:'0 auto',padding:'40px 24px' }}>
+      <div style={{ marginBottom:40,animation:'fadeInUp 0.5s ease forwards' }}>
+        <h1 style={{ fontFamily:'Syne',fontSize:48,fontWeight:800,background:'linear-gradient(135deg,#f0eeff,#f87171)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',marginBottom:8 }}>❤️ Your Favorites</h1>
+        <p style={{ color:'var(--text-secondary)',fontSize:16 }}>{favorites.length} saved {favorites.length===1?'item':'items'}</p>
+      </div>
+      {loading ? (
+        <div style={{ display:'flex',justifyContent:'center',padding:'80px 0' }}><Spinner /></div>
+      ) : favorites.length === 0 ? (
+        <div style={{ textAlign:'center',padding:'80px 20px',animation:'fadeIn 0.4s ease' }}>
+          <div style={{ fontSize:64,marginBottom:20 }}>🤍</div>
+          <h2 style={{ fontFamily:'Syne',fontSize:28,marginBottom:12,color:'var(--text-secondary)' }}>No favorites yet</h2>
+          <p style={{ color:'var(--text-muted)',marginBottom:32,fontSize:16 }}>Start browsing and save products you love</p>
+          <button onClick={()=>navigate('/')} style={{ padding:'14px 32px',borderRadius:12,background:'linear-gradient(135deg,var(--accent),#6c5ce7)',color:'#fff',fontWeight:700,fontFamily:'Syne',fontSize:15,border:'none',cursor:'pointer' }}>Browse Products →</button>
+        </div>
+      ) : (
+        <div style={{ display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(270px,1fr))',gap:24 }}>
+          {favorites.map((p,i)=><ProductCard key={p._id} product={p} index={i} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── APP ───
+function App() {
+  const { path } = useRouter();
+  const { user, loading } = useAuth();
+
+  if (loading) return <div style={{ display:'flex',justifyContent:'center',alignItems:'center',height:'100vh' }}><Spinner /></div>;
+
+  const renderPage = () => {
+    if (path === '/login') return <AuthForm mode="login" />;
+    if (path === '/register') return <AuthForm mode="register" />;
+    if (path === '/favorites') return user ? <FavoritesPage /> : <AuthForm mode="login" />;
+    if (path.startsWith('/product/')) return <ProductDetailPage id={path.split('/product/')[1]} />;
+    return <ProductsPage />;
+  };
+
+  return (
+    <>
+      <Navbar />
+      {renderPage()}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <Router><AuthProvider><App /></AuthProvider></Router>
+);
+</script>
+</body>
+</html>
